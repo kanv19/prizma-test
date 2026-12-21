@@ -1,0 +1,53 @@
+# Пример виртуального хоста nginx + PHP-FPM 8.4.
+# Скопировать в /etc/nginx/sites-available/cabinet.conf (или conf.d/), поправить
+# server_name, root и путь к сокету php-fpm, затем: nginx -t && systemctl reload nginx
+#
+# root указывает на папку public/ внутри распакованного архива.
+# "/" отдаёт собранный фронтенд (index.html), /api/* и /up уходят в Laravel.
+
+server {
+    listen 80;
+    server_name example.com;
+
+    root /var/www/cabinet/public;
+    index index.html index.php;
+
+    charset utf-8;
+    server_tokens off;
+    client_max_body_size 16m;
+
+    add_header X-Frame-Options "SAMEORIGIN";
+    add_header X-Content-Type-Options "nosniff";
+
+    # Статика с хэшем в имени файла: кэшируем надолго
+    location /assets/ {
+        expires 1y;
+        add_header Cache-Control "public, immutable";
+        try_files $uri =404;
+    }
+
+    location = /index.html {
+        add_header Cache-Control "no-cache";
+    }
+
+    location / {
+        try_files $uri $uri/ /index.php?$query_string;
+    }
+
+    location = /favicon.ico { access_log off; log_not_found off; }
+    location = /robots.txt  { access_log off; log_not_found off; }
+
+    error_page 404 /index.php;
+
+    location ~ ^/index\.php(/|$) {
+        # Debian/Ubuntu: unix:/run/php/php8.4-fpm.sock; RHEL: unix:/run/php-fpm/www.sock
+        fastcgi_pass unix:/run/php/php8.4-fpm.sock;
+        fastcgi_param SCRIPT_FILENAME $realpath_root$fastcgi_script_name;
+        include fastcgi_params;
+        fastcgi_hide_header X-Powered-By;
+    }
+
+    # Прочие .php и скрытые файлы не отдаём
+    location ~ \.php$ { return 404; }
+    location ~ /\.(?!well-known).* { deny all; }
+}

@@ -1,0 +1,39 @@
+# Редакторы и ОС
+.idea
+.vscode
+.DS_Store
+Thumbs.db
+
+# Секреты: настоящие .env не коммитятся нигде, шаблоны — коммитятся
+.env
+.env.*
+!.env.example
+!.env.dist
+
+# Зависимости и результаты сборки (подстраховка к backend/.gitignore и frontend/.gitignore)
+node_modules/
+/backend/vendor/
+/frontend/dist/
+
+# Отчёты тестов
+/frontend/test-results/
+/frontend/playwright-report/
+/frontend/blob-report/
+/backend/.phpunit.cache
+/backend/.phpunit.result.cache
+
+# Логи
+*.log
+
+# Сборка для обычного хостинга (zip, database.sql) и её настройки с паролем от БД
+/build/
+/hosting/.env.*
+
+# Локальные настройки AI-инструментов (Laravel Boost: php artisan boost:install создаёт их заново)
+/backend/.claude/
+/backend/.junie/
+/backend/.pi/
+/backend/.mcp.json
+/backend/boost.json
+/backend/AGENTS.md
+/backend/CLAUDE.md

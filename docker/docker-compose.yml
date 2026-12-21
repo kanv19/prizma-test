@@ -1,0 +1,176 @@
+# Кабинет покупателя: всё окружение в одном файле.
+#
+#   cp .env.dist .env
+#   docker compose up -d --build
+#
+# Режим задаёт COMPOSE_PROFILES в .env:
+#   dev  — исходники backend/ и frontend/ монтируются, фронтенд на Vite dev-server с HMR;
+#   prod — код внутри образов, статика Vue за nginx.
+# При старте php-fpm сам применяет миграции; учебная заявка загружается только в пустую БД.
+
+name: cabinet
+
+x-php-build: &php-build
+  context: ..
+  dockerfile: docker/images/php/Dockerfile
+
+x-php-common: &php-common
+  restart: unless-stopped
+  depends_on:
+    mysql:
+      condition: service_healthy
+
+services:
+
+  ### mysql #####################################################################
+  mysql:
+    image: ${MYSQL_IMAGE:-mysql:8.4}
+    restart: unless-stopped
+    environment:
+      MYSQL_DATABASE: ${MYSQL_DATABASE}
+      MYSQL_USER: ${MYSQL_USER}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      TZ: Europe/Moscow
+    command: ["mysqld", "--character-set-server=utf8mb4", "--collation-server=utf8mb4_unicode_ci"]
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -u root -p$$MYSQL_ROOT_PASSWORD --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    volumes:
+      - ./var/storage/mysql/data:/var/lib/mysql
+    # Только с этой машины (для build-hosting.sh и клиентов БД): наружу MySQL не публикуется
+    ports:
+      - "127.0.0.1:${MYSQL_PUBLISHED_PORT:-3308}:3306"
+
+  ### gateway (nginx): /api, /up → php-fpm, остальное → webapp ####################
+  gateway:
+    image: ${NGINX_IMAGE:-nginx:1.27-alpine}
+    restart: unless-stopped
+    volumes:
+      - ./etc/shared/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./etc/edge/gateway/conf.d:/etc/nginx/conf.d:ro
+      - ./etc/edge/gateway/error_pages:/error_pages:ro
+      - ./var/log/edge/gateway:/var/log/nginx
+    # По умолчанию только localhost: снаружи сайт доступен через HTTPS-прокси на этой же машине.
+    # Если TLS терминирует балансировщик на другой машине, задайте GATEWAY_BIND=0.0.0.0
+    ports:
+      - "${GATEWAY_BIND:-127.0.0.1}:${GATEWAY_PORT:-8090}:80"
+
+  ### php-fpm, dev: код монтируется из ../backend ##############################
+  php-fpm:
+    <<: *php-common
+    profiles: [dev]
+    image: test-cabinet/php:8.4-dev
+    build:
+      <<: *php-build
+      target: php-dev
+    command:
+      - sh
+      - -c
+      - |
+        [ -f .env ] || cp .env.example .env
+        composer install --no-interaction
+        grep -q '^APP_KEY=.' .env || php artisan key:generate
+        # учебные данные загружаются только в пустую БД (ещё нет таблицы миграций)
+        if php artisan migrate:status >/dev/null 2>&1; then
+          php artisan migrate --force
+        else
+          php artisan migrate --seed --force
+        fi
+        exec php-fpm
+    volumes:
+      - ./etc/shared/php-fpm/php/conf.d/php-dev.ini:/usr/local/etc/php/conf.d/php.ini:ro
+      - ./etc/shared/php-fpm/php-fpm.d/php-fpm.conf:/usr/local/etc/php-fpm.d/php-fpm.conf:ro
+      - ../backend:/opt/project
+      - ./var/log/core/php-fpm:/var/log/php-fpm
+
+  ### php-fpm, prod: код внутри образа #########################################
+  php-fpm-prod:
+    <<: *php-common
+    profiles: [prod]
+    image: test-cabinet/php:8.4-prod
+    build:
+      <<: *php-build
+      target: php-prod
+    command:
+      - sh
+      - -c
+      - |
+        set -e
+        # учебные данные загружаются только в пустую БД (ещё нет таблицы миграций)
+        if php artisan migrate:status >/dev/null 2>&1; then
+          php artisan migrate --force
+        else
+          php artisan migrate --seed --force
+        fi
+        exec php-fpm
+    environment:
+      APP_ENV: production
+      APP_DEBUG: "false"
+      APP_KEY: ${APP_KEY}
+      APP_URL: ${APP_URL}
+      APP_LOCALE: ru
+      LOG_CHANNEL: stderr
+      DB_CONNECTION: mysql
+      DB_HOST: mysql
+      DB_PORT: 3306
+      DB_DATABASE: ${MYSQL_DATABASE}
+      DB_USERNAME: ${MYSQL_USER}
+      DB_PASSWORD: ${MYSQL_PASSWORD}
+      SESSION_DRIVER: array
+      CACHE_STORE: file
+      QUEUE_CONNECTION: sync
+    volumes:
+      - ./etc/shared/php-fpm/php/conf.d/php-prod.ini:/usr/local/etc/php/conf.d/php.ini:ro
+      - ./etc/shared/php-fpm/php-fpm.d/php-fpm.conf:/usr/local/etc/php-fpm.d/php-fpm.conf:ro
+      - ./var/storage/backend:/opt/project/storage/app/private
+      - ./var/log/core/php-fpm:/var/log/php-fpm
+    networks:
+      default:
+        aliases: [php-fpm]
+
+  ### webapp, dev: Vite dev-server с HMR #######################################
+  webapp:
+    profiles: [dev]
+    image: ${NODE_IMAGE:-node:24-alpine}
+    restart: unless-stopped
+    command: ["sh", "-c", "npm install && npm run dev"]
+    working_dir: /opt/project
+    environment:
+      NODE_ENV: development
+      VITE_HMR_CLIENT_PORT: ${GATEWAY_PORT:-8090}
+    volumes:
+      - ../frontend:/opt/project
+      # node_modules — в отдельном томе: на хосте могут лежать бинарники другой ОС
+      - frontend_node_modules:/opt/project/node_modules
+
+  ### webapp, prod: статическая сборка Vue за nginx ############################
+  webapp-prod:
+    profiles: [prod]
+    image: test-cabinet/frontend:prod
+    build:
+      context: ..
+      dockerfile: docker/images/frontend/Dockerfile
+      target: frontend-prod
+    restart: unless-stopped
+    networks:
+      default:
+        aliases: [webapp]
+
+  ### тесты backend (PHPUnit, sqlite in-memory): docker compose run --rm tests ###
+  tests:
+    profiles: [tests]
+    image: test-cabinet/php:8.4-dev
+    build:
+      <<: *php-build
+      target: php-dev
+    working_dir: /opt/project
+    entrypoint: ["php", "artisan", "test"]
+    volumes:
+      - ../backend:/opt/project
+
+volumes:
+  frontend_node_modules:

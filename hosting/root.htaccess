@@ -1,0 +1,19 @@
+# Нужен, только если корень сайта указывает на эту папку, а не на public/.
+# Все запросы перенаправляются в public/, служебные файлы (.env, исходники, vendor) закрыты.
+
+Options -Indexes
+
+<FilesMatch "^\.|\.(sql|md|lock|json|sh|example|xml|yml|yaml|log)$|^artisan$">
+    Require all denied
+</FilesMatch>
+
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+
+    # Прямой доступ к папкам приложения запрещён
+    RewriteRule ^(app|bootstrap|config|database|deploy|resources|routes|storage|tests|vendor)(/|$) - [F,L]
+
+    # Всё остальное — в public/
+    RewriteCond %{REQUEST_URI} !^/public/
+    RewriteRule ^(.*)$ public/$1 [L]
+</IfModule>

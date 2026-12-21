@@ -1,0 +1,13 @@
+**/.git
+**/.idea
+**/.vscode
+backend/vendor
+backend/.env
+backend/storage/logs/*
+backend/storage/framework/cache/*
+backend/storage/framework/sessions/*
+backend/storage/framework/views/*
+backend/storage/app/private/*
+backend/bootstrap/cache/*.php
+frontend
+docker
